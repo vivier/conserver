@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+
+import argparse
+import getpass
+import os
+import re
+import select
+import socket
+import ssl
+import sys
+import termios
+import tty
+
+try:
+    import gssapi
+    HAS_GSSAPI = True
+except ImportError:
+    HAS_GSSAPI = False
+
+DEFAULT_PORT = 782
+DEFAULT_MASTER = "console"
+DEFATTN = 0x05  # Ctrl-E
+DEFESC = ord('c')
+OB_IAC = 0xFF
+MAX_REDIRECT_DEPTH = 10
+
+
+def read_consolerc():
+    config = {}
+    rc = os.path.expanduser("~/.consolerc")
+    if not os.path.exists(rc):
+        return config
+    with open(rc) as f:
+        text = f.read()
+    m = re.search(r'master\s+([^;\s]+)', text)
+    if m:
+        config['master'] = m.group(1)
+    m = re.search(r'username\s+([^;\s]+)', text)
+    if m:
+        config['username'] = m.group(1)
+    m = re.search(r'port\s+([^;\s]+)', text)
+    if m:
+        config['port'] = m.group(1)
+    return config
+
+
+class ConserverError(Exception):
+    pass
+
+
+class ConserverConnection:
+    def __init__(self, debug=False):
+        self.sock = None
+        self.debug = debug
+        self.attn = DEFATTN
+        self.esc = DEFESC
+        self.sversion = 0
+
+    def _debug(self, msg):
+        if self.debug:
+            print(f"DEBUG: {msg}", file=sys.stderr)
+
+    def connect(self, host, port):
+        self._debug(f"connecting to {host}:{port}")
+        if self.sock:
+            self.sock.close()
+            self.sock = None
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        s.connect((host, port))
+        self.sock = s
+
+    def close(self):
+        if self.sock:
+            self.sock.close()
+            self.sock = None
+
+    def send(self, data):
+        if isinstance(data, str):
+            data = data.encode()
+        self.sock.sendall(data)
+
+    def send_cmd(self, cmd):
+        self._debug(f"send: {cmd.strip()}")
+        self.send(cmd)
+
+    def read_reply(self):
+        buf = b""
+        while True:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                if buf:
+                    break
+                raise ConserverError("lost connection")
+            buf += chunk
+            if b"\n" in buf:
+                break
+        reply = buf.decode(errors="replace")
+        self._debug(f"recv: {reply.strip()}")
+        return reply
+
+    def negotiate_ssl(self):
+        self.send_cmd("ssl\r\n")
+        reply = self.read_reply()
+        if reply.strip() != "ok":
+            return False
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.set_ciphers("ALL:aNULL:!LOW:!EXP:!MD5:@STRENGTH:@SECLEVEL=0")
+        self.sock = ctx.wrap_socket(self.sock)
+        self._debug("SSL negotiated")
+        return True
+
+    def negotiate_gssapi(self, server):
+        if not HAS_GSSAPI:
+            return False
+        try:
+            name = gssapi.Name(f"host@{server}",
+                               gssapi.NameType.hostbased_service)
+            ctx = gssapi.SecurityContext(name=name, usage="initiate",
+                                        flags=[gssapi.RequirementFlag.mutual_authentication])
+            token = ctx.step()
+            if token is None or len(token) == 0:
+                return False
+        except gssapi.exceptions.GSSError:
+            return False
+
+        self.send_cmd(f"gssapi {len(token)}\r\n")
+        reply = self.read_reply()
+        if reply.strip() != "ok":
+            return False
+
+        self.sock.sendall(bytes(token))
+        server_tok = self.sock.recv(65536)
+        try:
+            ctx.step(server_tok)
+        except gssapi.exceptions.GSSError:
+            return False
+
+        if not ctx.complete:
+            return False
+        self._debug("GSSAPI authenticated")
+        return True
+
+    def login(self, username, password=None):
+        self.send_cmd(f"login {username}\r\n")
+        reply = self.read_reply()
+        if reply.startswith("passwd?"):
+            if password is None:
+                hostname = reply[7:].strip()
+                if not hostname:
+                    hostname = "server"
+                password = getpass.getpass(f"Enter {username}@{hostname}'s password: ")
+            self.send_cmd(f"{password}\r\n")
+            reply = self.read_reply()
+            if reply.strip() != "ok":
+                raise ConserverError(f"login failed: {reply.strip()}")
+        elif reply.strip() != "ok":
+            raise ConserverError(f"login failed: {reply.strip()}")
+        self._debug(f"logged in as {username}")
+
+    def connect_and_auth(self, host, port, username, password=None):
+        self.connect(host, port)
+
+        reply = self.read_reply()
+        if reply.strip() != "ok":
+            raise ConserverError(f"server rejected: {reply.strip()}")
+
+        self.negotiate_ssl()
+
+        if self.negotiate_gssapi(host):
+            return
+
+        self.login(username, password)
+
+    def call_console(self, master, port, console, username, mode,
+                     password=None):
+        depth = 0
+        host = master
+        ports_str = f"@{master}"
+
+        while depth < MAX_REDIRECT_DEPTH:
+            server, cport = self._parse_port_spec(ports_str, host, port)
+            self.connect_and_auth(server, cport, username, password)
+
+            self.send_cmd(f"call {console}\r\n")
+            reply = self.read_reply()
+
+            if reply[0] == '@' or (reply[0].isdigit() and
+                                   not reply.startswith('[')):
+                self.send_cmd("exit\r\n")
+                try:
+                    self.read_reply()
+                except ConserverError:
+                    pass
+                self.close()
+
+                ports_str = reply.strip()
+                host = server
+                depth += 1
+                continue
+
+            if not reply.startswith('['):
+                raise ConserverError(f"{server}: {reply.strip()}")
+
+            self._debug(f"attachment response: {reply.strip()}")
+            self._session_setup()
+
+            if mode == 'f':
+                self._debug("forcing read-write")
+                self.send(bytes([self.attn, self.esc, ord('f')]))
+
+            return reply.strip()
+
+        raise ConserverError("too many redirects")
+
+    def _parse_port_spec(self, ports_str, default_host, default_port):
+        ports_str = ports_str.strip().rstrip('\r\n')
+        for entry in ports_str.split(':'):
+            if not entry:
+                continue
+            if '@' in entry:
+                p, s = entry.split('@', 1)
+                server = s if s else default_host
+            else:
+                p = entry
+                server = default_host
+
+            if not p:
+                cport = default_port
+            else:
+                cport = int(p)
+
+            return server, cport
+
+        return default_host, default_port
+
+    def _session_setup(self):
+        attn = self.attn
+        esc = self.esc
+
+        # query console state
+        self.send(bytes([attn, esc, ord('=')]))
+        reply = self.read_reply()
+        self._debug(f"state: {reply.strip()}")
+
+        # query server version
+        self.send(bytes([attn, esc, 0xD6]))
+        reply = self.read_reply()
+        if not reply.startswith("[unknown"):
+            try:
+                self.sversion = int(reply.strip().strip('[]'))
+            except ValueError:
+                pass
+        self._debug(f"server version: {self.sversion}")
+
+        # get MOTD
+        self.send(bytes([attn, esc, ord('m')]))
+        reply = self.read_reply()
+        if (not reply.startswith("[unknown") and
+                not reply.startswith("[-- MOTD --]\r\n")):
+            sys.stdout.write(reply.rstrip('\r\n') + '\n')
+
+        # query connected consoles
+        self.send(bytes([attn, esc, ord(';')]))
+        reply = self.read_reply()
+
+    def interact(self):
+        fd = sys.stdin.fileno()
+        if os.isatty(fd):
+            old_settings = termios.tcgetattr(fd)
+            try:
+                tty.setraw(fd)
+                self._interact_loop()
+            finally:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        else:
+            self._interact_loop()
+
+    def _interact_loop(self):
+        sock_fd = self.sock.fileno()
+        stdin_fd = sys.stdin.fileno()
+
+        while True:
+            readable, _, _ = select.select([sock_fd, stdin_fd], [], [])
+
+            if sock_fd in readable:
+                try:
+                    data = self.sock.recv(4096)
+                except (OSError, ssl.SSLError):
+                    break
+                if not data:
+                    break
+                data = self._strip_iac(data)
+                if data:
+                    os.write(sys.stdout.fileno(), data)
+
+            if stdin_fd in readable:
+                data = os.read(stdin_fd, 4096)
+                if not data:
+                    break
+                try:
+                    self.sock.sendall(data)
+                except (OSError, ssl.SSLError):
+                    break
+
+    def _strip_iac(self, data):
+        out = bytearray()
+        i = 0
+        while i < len(data):
+            if data[i] == OB_IAC:
+                i += 1
+                if i >= len(data):
+                    break
+                if data[i] == OB_IAC:
+                    out.append(OB_IAC)
+                # else: skip IAC command byte (E, G, Z, .)
+                i += 1
+            else:
+                out.append(data[i])
+                i += 1
+        return bytes(out)
+
+
+def main():
+    rc = read_consolerc()
+
+    parser = argparse.ArgumentParser(
+        description="Python console client for conserver")
+    parser.add_argument("console", help="console name to connect to")
+    parser.add_argument("-M", "--master", default=rc.get("master", DEFAULT_MASTER),
+                        help="master server hostname")
+    parser.add_argument("-p", "--port", type=int,
+                        default=int(rc.get("port", DEFAULT_PORT)),
+                        help="port number")
+    parser.add_argument("-l", "--user",
+                        default=rc.get("username", os.getlogin()),
+                        help="username")
+    parser.add_argument("-f", "--force", action="store_true",
+                        help="force read/write connection")
+    parser.add_argument("-D", "--debug", action="store_true",
+                        help="enable debug output")
+    args = parser.parse_args()
+
+    mode = 'f' if args.force else 'a'
+    conn = ConserverConnection(debug=args.debug)
+
+    try:
+        result = conn.call_console(args.master, args.port, args.console,
+                                   args.user, mode)
+        print(f"[Enter `^Ec?' for help]")
+        if result:
+            state = result
+            if state == "[attached]":
+                pass
+            elif state == "[spy]" and not args.force:
+                print(f"[read-only]")
+            elif "down" in state:
+                print(f"{args.console} is down", file=sys.stderr)
+                sys.exit(1)
+
+        conn.interact()
+    except ConserverError as e:
+        print(f"pyconsole: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        conn.close()
+        print()
+
+
+if __name__ == "__main__":
+    main()
