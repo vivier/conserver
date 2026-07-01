@@ -328,7 +328,7 @@ def main():
 
     parser = argparse.ArgumentParser(
         description="Python console client for conserver")
-    parser.add_argument("console", help="console name to connect to")
+    parser.add_argument("console", nargs="?", help="console name to connect to")
     parser.add_argument("-M", "--master", default=rc.get("master", DEFAULT_MASTER),
                         help="master server hostname")
     parser.add_argument("-p", "--port", type=int,
@@ -341,7 +341,20 @@ def main():
                         help="force read/write connection")
     parser.add_argument("-D", "--debug", action="store_true",
                         help="enable debug output")
+    parser.add_argument("-V", "--version", action="store_true",
+                        help="show version information")
     args = parser.parse_args()
+
+    if args.version:
+        print(f"pyconsole: conserver.com client (python)")
+        print(f"pyconsole: default initial master server `{args.master}'")
+        print(f"pyconsole: default port `{args.port}'")
+        print(f"pyconsole: default escape sequence `^Ec'")
+        print(f"pyconsole: options: ssl{', gssapi' if HAS_GSSAPI else ''}")
+        sys.exit(0)
+
+    if not args.console:
+        parser.error("missing console name")
 
     mode = 'f' if args.force else 'a'
     conn = ConserverConnection(debug=args.debug)
