@@ -459,6 +459,8 @@ def main():
                         help="display console info (machine-parseable)")
     parser.add_argument("-I", action="store_true",
                         help="display console info on master (machine-parseable)")
+    parser.add_argument("-u", action="store_true",
+                        help="show users on the various consoles")
     parser.add_argument("-w", action="store_true",
                         help="show who is on which console")
     parser.add_argument("-W", action="store_true",
@@ -508,6 +510,15 @@ def main():
                 cmdarg = None
             results = conn.run_command(
                 args.master, args.port, args.user, cmds, cmdarg=cmdarg)
+            for server, reply in results:
+                if reply:
+                    print(reply)
+            sys.exit(0)
+
+        if args.u:
+            results = conn.run_command(
+                args.master, args.port, args.user,
+                ["hosts", "groups", "master"])
             for server, reply in results:
                 if reply:
                     print(reply)
