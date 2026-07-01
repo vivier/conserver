@@ -17,11 +17,20 @@ ConsCanGetGSSContext(CONSCONN *conn, const char *servername)
     char namestr[128];
     gss_buffer_desc namebuf;
     OM_uint32 stmaj, stmin;
+    const char *hostname = servername;
+    struct hostent *hp;
+    struct in_addr addr;
 
     if (conn == (CONSCONN *)0)
 	return 0;
 
-    snprintf(namestr, sizeof(namestr), "host@%s", servername);
+    if (inet_aton(servername, &addr)) {
+	hp = gethostbyaddr((char *)&addr, sizeof(addr), AF_INET);
+	if (hp != (struct hostent *)0 && hp->h_name != (char *)0)
+	    hostname = hp->h_name;
+    }
+
+    snprintf(namestr, sizeof(namestr), "host@%s", hostname);
     namebuf.value = namestr;
     namebuf.length = strlen(namestr) + 1;
     stmaj =
