@@ -207,9 +207,12 @@ class ConserverConnection:
             self._debug(f"attachment response: {reply.strip()}")
             self._session_setup()
 
-            if mode == 'f':
-                self._debug("forcing read-write")
-                self.send(bytes([self.attn, self.esc, ord('f')]))
+            result = reply.strip()
+            got = 'a' if result == "[attached]" else 's'
+            if mode != got and result not in ("[console is read-only]",
+                                              "[line to console is down]"):
+                self._debug(f"switching to mode '{mode}'")
+                self.send(bytes([self.attn, self.esc, ord(mode)]))
 
             return reply.strip()
 
@@ -339,6 +342,8 @@ def main():
                         help="username")
     parser.add_argument("-f", "--force", action="store_true",
                         help="force read/write connection")
+    parser.add_argument("-s", "--spy", action="store_true",
+                        help="spy (read-only) connection")
     parser.add_argument("-D", "--debug", action="store_true",
                         help="enable debug output")
     parser.add_argument("-V", "--version", action="store_true",
@@ -356,7 +361,12 @@ def main():
     if not args.console:
         parser.error("missing console name")
 
-    mode = 'f' if args.force else 'a'
+    if args.force:
+        mode = 'f'
+    elif args.spy:
+        mode = 's'
+    else:
+        mode = 'a'
     conn = ConserverConnection(debug=args.debug)
 
     try:
