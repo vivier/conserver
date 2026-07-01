@@ -20,3 +20,4 @@ Makefile
 /conserver/convert
 /console/console
 /console/console.man
+/libconserver/libconserver.a

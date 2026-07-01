@@ -1,0 +1,57 @@
+### Path settings
+datarootdir = @datarootdir@
+srcdir = @srcdir@
+VPATH = @srcdir@
+top_srcdir = @top_srcdir@
+prefix = @prefix@
+exec_prefix = @exec_prefix@
+libdir = @libdir@
+includedir = @includedir@
+
+### Installation programs and flags
+INSTALL = @INSTALL@
+MKDIR = @MKDIR@
+
+### Compiler and link options
+CC	= @CC@
+CFLAGS	= @CFLAGS@
+DEFS	= @DEFS@
+CPPFLAGS = -I.. -I$(top_srcdir) -I$(srcdir) -I$(top_srcdir)/conserver $(DEFS) @CPPFLAGS@
+AR	= ar
+RANLIB	= @RANLIB@
+@SET_MAKE@
+
+### Makefile rules - no user-servicable parts below
+
+LIBCONSERVER_OBJS = connect.o ssl.o gssapi.o protocol.o session.o \
+		    ../conserver/cutil.o
+LIBCONSERVER_HDRS = ../config.h $(top_srcdir)/compat.h \
+		    $(top_srcdir)/conserver/cutil.h \
+		    $(srcdir)/libconserver.h
+ALL = libconserver.a
+
+
+all: $(ALL)
+
+$(LIBCONSERVER_OBJS): $(LIBCONSERVER_HDRS)
+
+libconserver.a: connect.o ssl.o gssapi.o protocol.o session.o ../conserver/cutil.o
+	$(AR) rcs $@ $^
+	$(RANLIB) $@
+
+../conserver/cutil.o:
+	$(MAKE) -C ../conserver $(MAKE_FLAGS) cutil.o
+
+clean:
+	rm -f *~ *.o $(ALL) core
+
+distclean: clean
+	rm -f Makefile
+
+install: libconserver.a
+	$(MKDIR) $(DESTDIR)$(libdir)
+	$(INSTALL) -m 0644 libconserver.a $(DESTDIR)$(libdir)
+	$(MKDIR) $(DESTDIR)$(includedir)
+	$(INSTALL) -m 0644 $(srcdir)/libconserver.h $(DESTDIR)$(includedir)
+
+.PHONY: clean distclean install

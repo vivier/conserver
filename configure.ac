@@ -297,6 +297,7 @@ AC_PROG_CC
 AC_PROG_INSTALL
 AC_PROG_LN_S
 AC_PROG_MAKE_SET
+AC_PROG_RANLIB
 
 dnl ### Compiler characteristics. ##################################
 AC_USE_SYSTEM_EXTENSIONS
@@ -872,7 +873,7 @@ AC_CHECK_FUNCS(getaudit getaudit_addr)
 
 
 dnl ### Create output files. #######################################
-AC_CONFIG_FILES([Makefile conserver/Makefile conserver.cf/Makefile console/Makefile autologin/Makefile contrib/chat/Makefile])
+AC_CONFIG_FILES([Makefile conserver/Makefile conserver.cf/Makefile console/Makefile libconserver/Makefile autologin/Makefile contrib/chat/Makefile])
 AC_CONFIG_FILES([conserver/conserver.rc], [chmod +x conserver/conserver.rc])
 AC_CONFIG_FILES([conserver.cf/conserver.cf.man conserver.cf/conserver.passwd.man conserver/conserver.man console/console.man])
 AC_OUTPUT

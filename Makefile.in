@@ -13,7 +13,7 @@ sysconfdir = @sysconfdir@
 
 ### Makefile rules - no user-servicable parts below
 
-SUBDIRS = conserver console conserver.cf
+SUBDIRS = conserver libconserver console conserver.cf
 
 all:
 	for n in $(SUBDIRS); do \

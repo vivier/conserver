@@ -19,7 +19,7 @@ MKDIR = @MKDIR@
 CC	= @CC@
 CFLAGS	= @CFLAGS@
 DEFS	= @DEFS@ -DSYSCONFDIR=\"$(sysconfdir)\"
-CPPFLAGS = -I.. -I$(top_srcdir) -I$(srcdir) -I$(top_srcdir)/conserver $(DEFS) @CPPFLAGS@
+CPPFLAGS = -I.. -I$(top_srcdir) -I$(srcdir) -I$(top_srcdir)/conserver -I$(top_srcdir)/libconserver $(DEFS) @CPPFLAGS@
 LDFLAGS	= @LDFLAGS@
 LDLIBS	= @LIBS@
 LINK.o = $(LINK.c)
@@ -27,11 +27,13 @@ LINK.o = $(LINK.c)
 
 ### Makefile rules - no user-servicable parts below
 
-CONSOLE_OBJS = console.o getpassword.o readconf.o ../conserver/cutil.o
+CONSOLE_OBJS = console.o getpassword.o readconf.o
 CONSOLE_HDRS = ../config.h $(top_srcdir)/compat.h \
 	       $(top_srcdir)/conserver/cutil.h \
 	       $(top_srcdir)/conserver/version.h \
+	       $(top_srcdir)/libconserver/libconserver.h \
 	       $(srcdir)/getpassword.h $(srcdir)/readconf.h
+LIBCONSERVER = ../libconserver/libconserver.a
 ALL = console
 
 
@@ -39,10 +41,11 @@ all: $(ALL)
 
 $(CONSOLE_OBJS): $(CONSOLE_HDRS)
 
-console: $(CONSOLE_OBJS) $(LIBS)
+console: $(CONSOLE_OBJS) $(LIBCONSERVER)
+	$(LINK.o) $(CONSOLE_OBJS) $(LIBCONSERVER) $(LOADLIBES) $(LDLIBS) -o $@
 
-../conserver/cutil.o:
-	$(MAKE) -C ../conserver $(MAKE_FLAGS) cutil.o
+$(LIBCONSERVER):
+	$(MAKE) -C ../libconserver $(MAKE_FLAGS) libconserver.a
 
 clean:
 	rm -f *~ *.o $(ALL) core

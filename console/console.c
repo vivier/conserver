@@ -33,11 +33,9 @@
 #include <cutil.h>
 #include <readconf.h>
 #include <version.h>
+#include <libconserver.h>
 #if HAVE_OPENSSL
 # include <openssl/opensslv.h>
-#endif
-#if HAVE_GSSAPI
-# include <gssapi/gssapi.h>
 #endif
 #if USE_IPV6
 # include <sys/socket.h>
@@ -62,184 +60,19 @@ CONFIG *optConf = (CONFIG *)0;
 CONFIG *config = (CONFIG *)0;
 FLAG interact = FLAGFALSE;
 unsigned int sversion = 0;
+CONSCONN *libconn = (CONSCONN *)0;
 #if defined(TIOCGWINSZ)
 struct winsize ws;
 #endif
 
 #if HAVE_OPENSSL
-SSL_CTX *ctx = (SSL_CTX *)0;
-
 void
 SetupSSL(void)
 {
-    if (ctx == (SSL_CTX *)0) {
-	char *ciphers;
-# if OPENSSL_VERSION_NUMBER < 0x10100000L
-	SSL_load_error_strings();
-	if (!SSL_library_init()) {
-	    Error("SSL library initialization failed");
-	    Bye(EX_UNAVAILABLE);
-	}
-# endif/* OPENSSL_VERSION_NUMBER < 0x10100000L */
-	if ((ctx = SSL_CTX_new(TLS_method())) == (SSL_CTX *)0) {
-	    Error("Creating SSL context failed");
-	    Bye(EX_UNAVAILABLE);
-	}
-	if (SSL_CTX_set_default_verify_paths(ctx) != 1) {
-	    Error("Could not load SSL default CA file and/or directory");
-	    Bye(EX_UNAVAILABLE);
-	}
-	if (config->sslcacertificatefile != (char *)0 ||
-	    config->sslcacertificatepath != (char *)0) {
-	    if (SSL_CTX_load_verify_locations
-		(ctx, config->sslcacertificatefile,
-		 config->sslcacertificatepath) != 1) {
-		if (config->sslcacertificatefile != (char *)0)
-		    Error("Could not setup ca certificate file to '%s'",
-			  config->sslcacertificatefile);
-		if (config->sslcacertificatepath != (char *)0)
-		    Error("Could not setup ca certificate path to '%s'",
-			  config->sslcacertificatepath);
-		Bye(EX_UNAVAILABLE);
-	    }
-	}
-	if (config->sslcredentials != (char *)0) {
-	    if (SSL_CTX_use_certificate_chain_file
-		(ctx, config->sslcredentials) != 1) {
-		Error("Could not load SSL certificate from '%s'",
-		      config->sslcredentials);
-		Bye(EX_UNAVAILABLE);
-	    }
-	    if (SSL_CTX_use_PrivateKey_file
-		(ctx, config->sslcredentials, SSL_FILETYPE_PEM) != 1) {
-		Error("Could not SSL private key from '%s'",
-		      config->sslcredentials);
-		Bye(EX_UNAVAILABLE);
-	    }
-	    ciphers = "ALL:!LOW:!EXP:!MD5:!aNULL:@STRENGTH";
-	} else {
-# if defined(REQ_SERVER_CERT)
-	    ciphers = "ALL:!LOW:!EXP:!MD5:!aNULL:@STRENGTH";
-# else
-	    ciphers = "ALL:aNULL:!LOW:!EXP:!MD5:@STRENGTH" CIPHER_SEC0;
-# endif
-	}
-	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, SSLVerifyCallback);
-	SSL_CTX_set_options(ctx,
-			    SSL_OP_ALL | SSL_OP_NO_SSLv2 |
-			    SSL_OP_SINGLE_DH_USE);
-	SSL_CTX_set_mode(ctx,
-			 SSL_MODE_ENABLE_PARTIAL_WRITE |
-			 SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER |
-			 SSL_MODE_AUTO_RETRY);
-	if (SSL_CTX_set_cipher_list(ctx, ciphers) != 1) {
-	    Error("Setting SSL cipher list failed");
-	    Bye(EX_UNAVAILABLE);
-	}
-    }
-}
-
-void
-AttemptSSL(CONSFILE *pcf)
-{
-    SSL *ssl;
-
-    if (ctx == (SSL_CTX *)0) {
-	Error("WTF?  The SSL context disappeared?!?!?");
+    if (libconn == (CONSCONN *)0)
+	return;
+    if (ConsSetupSSL(libconn) != CONS_OK)
 	Bye(EX_UNAVAILABLE);
-    }
-    if (!(ssl = SSL_new(ctx))) {
-	Error("Couldn't create new SSL context");
-	Bye(EX_UNAVAILABLE);
-    }
-    FileSetSSL(pcf, ssl);
-    SSL_set_fd(ssl, FileFDNum(pcf));
-    CONDDEBUG((1, "About to SSL_connect() on fd %d", FileFDNum(pcf)));
-    if (SSL_connect(ssl) <= 0) {
-	Error("SSL negotiation failed");
-	ERR_print_errors_fp(stderr);
-	Bye(EX_UNAVAILABLE);
-    }
-    FileSetType(pcf, SSLSocket);
-    CONDDEBUG((1, "SSL Connection: %s :: %s", SSL_get_cipher_version(ssl),
-	       SSL_get_cipher_name(ssl)));
-}
-#endif
-
-#if HAVE_GSSAPI
-#define MAX_GSSAPI_TOKSIZE 64*1024
-gss_name_t gss_server_name = GSS_C_NO_NAME;
-gss_ctx_id_t secctx = GSS_C_NO_CONTEXT;
-gss_buffer_desc mytok = GSS_C_EMPTY_BUFFER;
-
-size_t
-CanGetGSSContext(const char *servername)
-{
-    char namestr[128];
-    gss_buffer_desc namebuf, dbuf;
-    OM_uint32 stmaj, stmin, mctx, dmin;
-
-    snprintf(namestr, 128, "host@%s", servername);
-    namebuf.value = namestr;
-    namebuf.length = strlen(namestr) + 1;
-    stmaj =
-	gss_import_name(&stmin, &namebuf, GSS_C_NT_HOSTBASED_SERVICE,
-			&gss_server_name);
-    /* XXX: handle error */
-    if (stmaj != GSS_S_COMPLETE) {
-	Error("gss_import_name failed");
-	return 0;
-    }
-    secctx = GSS_C_NO_CONTEXT;
-    mytok.length = 0;
-    mytok.value = NULL;
-
-    stmaj =
-	gss_init_sec_context(&stmin, GSS_C_NO_CREDENTIAL, &secctx,
-			     gss_server_name, GSS_C_NULL_OID,
-			     GSS_C_MUTUAL_FLAG, 0,
-			     GSS_C_NO_CHANNEL_BINDINGS, NULL, NULL, &mytok,
-			     NULL, NULL);
-
-    if (stmaj != GSS_S_COMPLETE && stmaj != GSS_S_CONTINUE_NEEDED) {
-	gss_release_name(&stmin, &gss_server_name);
-	return 0;
-    }
-    return mytok.length;
-}
-
-int
-AttemptGSSAPI(CONSFILE *pcf, size_t toksize)
-{
-    OM_uint32 stmaj, stmin;
-    gss_buffer_desc servertok;
-    char *buf = NULL;
-    int nr;
-    int ret;
-
-    buf = malloc(toksize);
-    if (buf == NULL) {
-	return -1;
-    }
-    FileSetQuoteIAC(pcf, FLAGFALSE);
-    FileWrite(pcf, FLAGFALSE, mytok.value, mytok.length);
-    FileSetQuoteIAC(pcf, FLAGTRUE);
-    nr = FileRead(pcf, buf, toksize);
-    servertok.length = nr;
-    servertok.value = buf;
-
-    stmaj =
-	gss_init_sec_context(&stmin, GSS_C_NO_CREDENTIAL, &secctx,
-			     gss_server_name, GSS_C_NULL_OID,
-			     GSS_C_MUTUAL_FLAG, 0,
-			     GSS_C_NO_CHANNEL_BINDINGS, &servertok, NULL,
-			     &mytok, NULL, NULL);
-    gss_release_buffer(&stmin, &mytok);
-
-    ret = (stmaj == GSS_S_COMPLETE);
-    gss_release_name(&stmin, &gss_server_name);
-    free(buf);
-    return ret;
 }
 #endif
 
@@ -503,175 +336,12 @@ ParseEsc(char *pcText)
 }
 
 
-/* set the port for socket connection					(ksb)
- * return the fd for the new connection; if we can use the loopback, do
- * as a side effect we set ThisHost to a short name for this host
- */
 CONSFILE *
 GetPort(char *pcToHost, unsigned short sPort)
 {
-    int s;
-#if USE_IPV6
-    int error;
-    char host[NI_MAXHOST];
-    char serv[NI_MAXSERV];
-    struct addrinfo *ai, *rp, hints;
-#elif USE_UNIX_DOMAIN_SOCKETS
-    struct sockaddr_un port;
-    static STRING *portPath = (STRING *)0;
-#else
-    struct hostent *hp = (struct hostent *)0;
-    struct sockaddr_in port;
-#endif
-#if HAVE_SETSOCKOPT
-    int one = 1;
-#endif
-
-#if USE_IPV6
-# if HAVE_MEMSET
-    memset(&hints, 0, sizeof(hints));
-# else
-    bzero(&hints, sizeof(hints));
-# endif
-#else
-# if HAVE_MEMSET
-    memset((void *)(&port), '\000', sizeof(port));
-# else
-    bzero((char *)(&port), sizeof(port));
-# endif
-#endif
-
-#if USE_IPV6
-    hints.ai_flags = AI_ADDRCONFIG;
-    hints.ai_socktype = SOCK_STREAM;
-    snprintf(serv, sizeof(serv), "%hu", sPort);
-
-    error = getaddrinfo(pcToHost, serv, &hints, &ai);
-    if (error) {
-	Error("getaddrinfo(%s): %s", pcToHost, gai_strerror(error));
+    if (ConsConnect(libconn, pcToHost, sPort) != CONS_OK)
 	return (CONSFILE *)0;
-    }
-
-    rp = ai;
-    while (rp) {
-	error =
-	    getnameinfo(rp->ai_addr, rp->ai_addrlen, host, sizeof(host),
-			serv, sizeof(serv),
-			NI_NUMERICHOST | NI_NUMERICSERV);
-	if (error) {
-	    continue;
-	}
-	CONDDEBUG((1, "GetPort: hostname=%s, ip=%s, port=%s", pcToHost,
-		   host, serv));
-
-	/* set up the socket to talk to the server for all consoles
-	 * (it will tell us who to talk to to get a real connection)
-	 */
-	s = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-	if (s != -1) {
-# if HAVE_SETSOCKOPT
-	    if (setsockopt
-		(s, SOL_SOCKET, SO_KEEPALIVE, (char *)&one,
-		 sizeof(one)) < 0)
-		goto fail;
-# endif
-	    if (connect(s, rp->ai_addr, rp->ai_addrlen) == 0)
-		goto success;
-	  fail:
-	    close(s);
-	}
-	rp = rp->ai_next;
-    }
-    Error("Unable to connect to %s:%s", host, serv);
-    return (CONSFILE *)0;
-  success:
-    freeaddrinfo(ai);
-#elif USE_UNIX_DOMAIN_SOCKETS
-    if (portPath == (STRING *)0)
-	portPath = AllocString();
-    BuildStringPrint(portPath, "%s/%hu", config->master, sPort);
-    port.sun_family = AF_UNIX;
-    if (portPath->used > sizeof(port.sun_path)) {
-	Error("GetPort: path to socket too long: %s", portPath->string);
-	return (CONSFILE *)0;
-    }
-    StrCpy(port.sun_path, portPath->string, sizeof(port.sun_path));
-
-    CONDDEBUG((1, "GetPort: socket=%s", port.sun_path));
-
-    /* set up the socket to talk to the server for all consoles
-     * (it will tell us who to talk to to get a real connection)
-     */
-    if ((s = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
-	Error("socket(AF_UNIX,SOCK_STREAM): %s", strerror(errno));
-	return (CONSFILE *)0;
-    }
-
-    if (connect(s, (struct sockaddr *)(&port), sizeof(port)) < 0) {
-	Error("connect(): %s: %s", port.sun_path, strerror(errno));
-	return (CONSFILE *)0;
-    }
-#else
-# if HAVE_INET_ATON
-    if (inet_aton(pcToHost, &(port.sin_addr)) == 0)
-# else
-    port.sin_addr.s_addr = inet_addr(pcToHost);
-    if ((in_addr_t) (-1) == port.sin_addr.s_addr)
-# endif
-    {
-	if ((struct hostent *)0 != (hp = gethostbyname(pcToHost))) {
-# if HAVE_MEMCPY
-	    memcpy((char *)&port.sin_addr.s_addr, (char *)hp->h_addr,
-		   hp->h_length);
-# else
-	    bcopy((char *)hp->h_addr, (char *)&port.sin_addr.s_addr,
-		  hp->h_length);
-# endif
-	} else {
-	    Error("gethostbyname(%s): %s", pcToHost, hstrerror(h_errno));
-	    return (CONSFILE *)0;
-	}
-    }
-    port.sin_port = sPort;
-    port.sin_family = AF_INET;
-
-    if (fDebug) {
-	if ((struct hostent *)0 != hp && (char *)0 != hp->h_name) {
-	    CONDDEBUG((1, "GetPort: hostname=%s (%s), ip=%s, port=%hu",
-		       hp->h_name, pcToHost, inet_ntoa(port.sin_addr),
-		       ntohs(sPort)));
-	} else {
-	    CONDDEBUG((1,
-		       "GetPort: hostname=<unresolved> (%s), ip=%s, port=%hu",
-		       pcToHost, inet_ntoa(port.sin_addr), ntohs(sPort)));
-	}
-    }
-
-    /* set up the socket to talk to the server for all consoles
-     * (it will tell us who to talk to to get a real connection)
-     */
-    if ((s = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-	Error("socket(AF_INET,SOCK_STREAM): %s", strerror(errno));
-	return (CONSFILE *)0;
-    }
-# if HAVE_SETSOCKOPT
-    if (setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (char *)&one, sizeof(one))
-	< 0) {
-	Error("setsockopt(SO_KEEPALIVE): %s", strerror(errno));
-	close(s);
-	return (CONSFILE *)0;
-    }
-# endif
-
-    if (connect(s, (struct sockaddr *)(&port), sizeof(port)) < 0) {
-	Error("connect(): %hu@%s: %s", ntohs(port.sin_port), pcToHost,
-	      strerror(errno));
-	close(s);
-	return (CONSFILE *)0;
-    }
-#endif
-
-    return FileOpenFD(s, simpleSocket);
+    return libconn->pcf;
 }
 
 
@@ -730,6 +400,7 @@ DestroyDataStructures(void)
     C2Cooked();
     if (cfstdout != (CONSFILE *)0)
 	FileUnopen(cfstdout);
+    ConsConnDestroy(&libconn);
     DestroyConfig(pConfig);
     DestroyConfig(optConf);
     DestroyConfig(config);
@@ -746,53 +417,15 @@ DestroyDataStructures(void)
 char *
 ReadReply(CONSFILE *fd, FLAG toEOF)
 {
-    int nr;
-    static char buf[1024];
-    static STRING *result = (STRING *)0;
+    char *r;
 
-    if (result == (STRING *)0)
-	result = AllocString();
-    else
-	BuildString((char *)0, result);
-
-    while (1) {
-	int l;
-	switch (nr = FileRead(fd, buf, sizeof(buf))) {
-	    case 0:
-		/* fall through */
-	    case -1:
-		if (result->used > 1 || toEOF == FLAGTRUE)
-		    break;
-		C2Cooked();
-		Error("lost connection");
-		Bye(EX_UNAVAILABLE);
-	    default:
-		while ((l = ParseIACBuf(fd, buf, &nr)) >= 0) {
-		    if (l == 0)
-			continue;
-		    BuildStringN(buf, l, result);
-		    nr -= l;
-		    MemMove(buf, buf + l, nr);
-		}
-		BuildStringN(buf, nr, result);
-		if (toEOF == FLAGTRUE)	/* if toEOF, read until EOF */
-		    continue;
-		if ((result->used > 1) &&
-		    strchr(result->string, '\n') != (char *)0)
-		    break;
-		continue;
-	}
-	break;
+    r = ConsReadReply(libconn, toEOF);
+    if (r == (char *)0) {
+	C2Cooked();
+	Error("lost connection");
+	Bye(EX_UNAVAILABLE);
     }
-    if (fDebug) {
-	static STRING *tmpString = (STRING *)0;
-	if (tmpString == (STRING *)0)
-	    tmpString = AllocString();
-	BuildString((char *)0, tmpString);
-	FmtCtlStr(result->string, result->used - 1, tmpString);
-	CONDDEBUG((1, "ReadReply: `%s'", tmpString->string));
-    }
-    return result->string;
+    return r;
 }
 
 static void
@@ -1578,6 +1211,14 @@ char *cmdarg = (char *)0;
  * and ask the machine master at mentor for more group leaders
  * and ask the machine master at pop.stat for more group leaders
  */
+static void
+SyncClose(CONSFILE **ppcf)
+{
+    FileClose(ppcf);
+    if (libconn != (CONSCONN *)0)
+	libconn->pcf = (CONSFILE *)0;
+}
+
 int
 DoCmds(char *master, char *pports, int cmdi)
 {
@@ -1623,24 +1264,12 @@ DoCmds(char *master, char *pports, int cmdi)
 #endif
 
 	if (*ports == '\000') {
-#if USE_IPV6
 	    port = bindPort;
-#elif USE_UNIX_DOMAIN_SOCKETS
-	    port = 0;
-#else
-	    port = htons(bindPort);
-#endif
 	} else if (!isdigit((int)(ports[0]))) {
 	    Error("invalid port spec for %s: `%s'", serverName, ports);
 	    continue;
 	} else {
-#if USE_IPV6
 	    port = (short)atoi(ports);
-#elif USE_UNIX_DOMAIN_SOCKETS
-	    port = (short)atoi(ports);
-#else
-	    port = htons((short)atoi(ports));
-#endif
 	}
 
       attemptLogin:
@@ -1651,7 +1280,7 @@ DoCmds(char *master, char *pports, int cmdi)
 
 	t = ReadReply(pcf, FLAGFALSE);
 	if (strcmp(t, "ok\r\n") != 0) {
-	    FileClose(&pcf);
+	    SyncClose(&pcf);
 	    FilePrint(cfstdout, FLAGFALSE, "%s: %s", serverName, t);
 	    continue;
 	}
@@ -1660,33 +1289,33 @@ DoCmds(char *master, char *pports, int cmdi)
 	    FileWrite(pcf, FLAGFALSE, "ssl\r\n", 5);
 	    t = ReadReply(pcf, FLAGFALSE);
 	    if (strcmp(t, "ok\r\n") == 0) {
-		AttemptSSL(pcf);
-		if (FileGetType(pcf) != SSLSocket) {
+		if (ConsNegotiateSSL(libconn) != CONS_OK) {
 		    Error("Encryption not supported by server `%s'",
 			  serverName);
-		    FileClose(&pcf);
+		    SyncClose(&pcf);
 		    continue;
 		}
 	    } else if (config->sslrequired == FLAGTRUE) {
 		Error("Encryption not supported by server `%s'",
 		      serverName);
-		FileClose(&pcf);
+		SyncClose(&pcf);
 		continue;
 	    }
 	}
 #endif
 #if HAVE_GSSAPI
-	if ((toksize = CanGetGSSContext(server)) > 0) {
-	    if (toksize > MAX_GSSAPI_TOKSIZE) {
-		Error("Maximum support GSSAPI token size is %lu, "
+	if ((toksize = ConsCanGetGSSContext(libconn, server)) > 0) {
+	    if (toksize > 64*1024) {
+		Error("Maximum supported GSSAPI token size is %lu, "
 		      "GSSAPI context creation reported %lu. "
 		      "Server will reject authentication.",
-		      MAX_GSSAPI_TOKSIZE, toksize);
+		      (unsigned long)(64*1024), (unsigned long)toksize);
 	    }
-	    FilePrint(pcf, FLAGFALSE, "gssapi %d\r\n", toksize);
+	    FilePrint(pcf, FLAGFALSE, "gssapi %lu\r\n",
+		      (unsigned long)toksize);
 	    t = ReadReply(pcf, FLAGFALSE);
 	    if (strcmp(t, "ok\r\n") == 0) {
-		if (AttemptGSSAPI(pcf, toksize)) {
+		if (ConsNegotiateGSSAPI(libconn, toksize) == CONS_OK) {
 		    goto gssapi_logged_me_in;
 		}
 	    }
@@ -1717,7 +1346,7 @@ DoCmds(char *master, char *pports, int cmdi)
 		if (pass == (char *)0) {
 		    Error("could not get password from tty for `%s'",
 			  serverName);
-		    FileClose(&pcf);
+		    SyncClose(&pcf);
 		    continue;
 		}
 		BuildString((char *)0, tmpString);
@@ -1735,12 +1364,12 @@ DoCmds(char *master, char *pports, int cmdi)
 		}
 		Error("too many bad passwords for `%s'", serverName);
 		count = 0;
-		FileClose(&pcf);
+		SyncClose(&pcf);
 		continue;
 	    } else
 		count = 0;
 	} else if (strcmp(t, "ok\r\n") != 0) {
-	    FileClose(&pcf);
+	    SyncClose(&pcf);
 	    FilePrint(cfstdout, FLAGFALSE, "%s: %s", serverName, t);
 	    continue;
 	}
@@ -1783,7 +1412,7 @@ DoCmds(char *master, char *pports, int cmdi)
 		t = ReadReply(pcf, FLAGTRUE);
 	    } else if (interact == FLAGFALSE && result[0] == '[' &&
 		       cmdi > 0) {
-		FileClose(&pcf);
+		SyncClose(&pcf);
 		/* reconnect to same, but with the next command (info, examine, etc) */
 		DoCmds(master, pports, cmdi - 1);
 		break;
@@ -1792,7 +1421,7 @@ DoCmds(char *master, char *pports, int cmdi)
 		if (interact == FLAGFALSE) {
 		    FilePrint(cfstdout, FLAGFALSE, "%s: %s", serverName,
 			      result);
-		    FileClose(&pcf);
+		    SyncClose(&pcf);
 		    continue;
 		}
 		if (result[0] != '[') {	/* did we not get a connection? */
@@ -1811,13 +1440,13 @@ DoCmds(char *master, char *pports, int cmdi)
 		    }
 
 		    FileWrite(cfstdout, FLAGFALSE, t, -1);
-		    FileClose(&pcf);
+		    SyncClose(&pcf);
 		    continue;
 		} else {
 		    limit = 0;
 		    CallUp(pcf, server, cmdarg, cmds[0], result);
 		    if (pcf != gotoConsole)
-			FileClose(&pcf);
+			SyncClose(&pcf);
 		    break;
 		}
 	    }
@@ -1888,7 +1517,7 @@ DoCmds(char *master, char *pports, int cmdi)
 	    }
 	}
 
-	FileClose(&pcf);
+	SyncClose(&pcf);
 
 	/* this would only be true if we got extra redirects (@... above) */
 	if (cmds[cmdi][0] == 'c')
@@ -2440,12 +2069,35 @@ main(int argc, char **argv)
 
     cfstdout = FileOpenFD(1, simpleFile);
 
+    /* create the library connection context */
+    if ((libconn = ConsConnCreate()) == (CONSCONN *)0)
+	OutOfMem();
+
+    if (config->username != (char *)0)
+	libconn->username = StrDup(config->username);
+    libconn->striphigh = config->striphigh;
+    libconn->attn = chAttn;
+    libconn->esc = chEsc;
+    libconn->replay = config->replay;
+    libconn->playback = config->playback;
+
+#if HAVE_OPENSSL
+    if (config->sslcredentials != (char *)0)
+	libconn->sslcredentials = StrDup(config->sslcredentials);
+    if (config->sslcacertificatefile != (char *)0)
+	libconn->sslcacertificatefile = StrDup(config->sslcacertificatefile);
+    if (config->sslcacertificatepath != (char *)0)
+	libconn->sslcacertificatepath = StrDup(config->sslcacertificatepath);
+    libconn->sslenabled = config->sslenabled;
+    libconn->sslrequired = config->sslrequired;
+#endif
+
     BuildString((char *)0, acPorts);
     BuildStringChar('@', acPorts);
     BuildString(config->master, acPorts);
 
 #if HAVE_OPENSSL
-    SetupSSL();			/* should only do if we want ssl - provide flag! */
+    SetupSSL();
 #endif
 
     /* stack up the commands for DoCmds() */
@@ -2482,6 +2134,7 @@ main(int argc, char **argv)
 	    ioctl(fd, TIOCGWINSZ, &ws);
 	}
 	close(fd);
+	libconn->ws_row = ws.ws_row;
     }
 #endif
 
