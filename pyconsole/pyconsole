@@ -230,8 +230,69 @@ class ConserverConnection:
 
         raise ConserverError("too many redirects")
 
-    def _parse_port_spec(self, ports_str, default_host, default_port):
+    def run_command(self, master, port, username, cmds, cmdarg=None,
+                    password=None):
+        results = []
+        self._do_cmds(master, f"@{master}", port, username, cmds,
+                      len(cmds) - 1, cmdarg, password, results)
+        return results
+
+    def _do_cmds(self, master, ports_str, default_port, username, cmds,
+                 cmdi, cmdarg, password, results):
+        for server, cport in self._parse_ports(ports_str, master,
+                                               default_port):
+            try:
+                self.connect_and_auth(server, cport, username, password)
+            except (ConserverError, EOFError, OSError) as e:
+                self._debug(f"connect failed: {e}")
+                continue
+
+            cmd = cmds[cmdi]
+            if cmdi == 0 and cmdarg:
+                self.send_cmd(f"{cmd} {cmdarg}\r\n")
+            else:
+                self.send_cmd(f"{cmd}\r\n")
+
+            if cmdi == 0:
+                self.send_cmd("exit\r\n")
+                reply = self._read_to_eof()
+                reply = reply.rstrip('\r\n')
+                if reply.endswith("goodbye"):
+                    reply = reply[:-len("goodbye")].rstrip('\r\n')
+                self.close()
+                results.append((server, reply))
+            else:
+                reply = self.read_reply()
+                self.send_cmd("exit\r\n")
+                try:
+                    self.read_reply()
+                except ConserverError:
+                    pass
+                self.close()
+                self._do_cmds(master, reply, default_port, username,
+                              cmds, cmdi - 1, cmdarg, password, results)
+
+    def _read_to_eof(self):
+        buf = b""
+        self.sock.settimeout(2)
+        try:
+            while True:
+                try:
+                    chunk = self.sock.recv(4096)
+                except socket.timeout:
+                    break
+                except (OSError, ssl.SSLError):
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+        finally:
+            self.sock.settimeout(None)
+        return buf.decode(errors="replace")
+
+    def _parse_ports(self, ports_str, default_host, default_port):
         ports_str = ports_str.strip().rstrip('\r\n')
+        entries = []
         for entry in ports_str.split(':'):
             if not entry:
                 continue
@@ -241,15 +302,16 @@ class ConserverConnection:
             else:
                 p = entry
                 server = default_host
-
             if not p:
                 cport = default_port
             else:
                 cport = int(p)
+            entries.append((server, cport))
+        return entries if entries else [(default_host, default_port)]
 
-            return server, cport
-
-        return default_host, default_port
+    def _parse_port_spec(self, ports_str, default_host, default_port):
+        entries = self._parse_ports(ports_str, default_host, default_port)
+        return entries[0] if entries else (default_host, default_port)
 
     def _session_setup(self):
         attn = self.attn
@@ -367,6 +429,8 @@ def main():
                        help="spy (read-only) connection")
     group.add_argument("-S", action="store_true",
                        help="spy (read-only) with replay")
+    parser.add_argument("-d", metavar="[user][@console]",
+                        help="disconnect user from console")
     parser.add_argument("-D", "--debug", action="store_true",
                         help="enable debug output")
     parser.add_argument("-V", "--version", action="store_true",
@@ -381,19 +445,36 @@ def main():
         print(f"pyconsole: options: ssl{', gssapi' if HAS_GSSAPI else ''}")
         sys.exit(0)
 
-    if not args.console:
-        parser.error("missing console name")
-
-    if args.f or args.F:
-        mode = 'f'
-    elif args.s or args.S:
-        mode = 's'
-    else:
-        mode = 'a'
-    replay = args.A or args.F or args.S
     conn = ConserverConnection(debug=args.debug, sslcredentials=args.c)
 
     try:
+        if args.d is not None:
+            results = conn.run_command(
+                args.master, args.port, args.user,
+                ["disconnect", "groups", "master"], cmdarg=args.d)
+            count = 0
+            for server, reply in results:
+                if reply.startswith("ok"):
+                    try:
+                        count += int(reply.split()[1])
+                    except (IndexError, ValueError):
+                        count += 1
+                else:
+                    print(f"{server}: {reply}")
+            print(f"disconnected {count} {'user' if count == 1 else 'users'}")
+            sys.exit(0)
+
+        if not args.console:
+            parser.error("missing console name")
+
+        if args.f or args.F:
+            mode = 'f'
+        elif args.s or args.S:
+            mode = 's'
+        else:
+            mode = 'a'
+        replay = args.A or args.F or args.S
+
         result = conn.call_console(args.master, args.port, args.console,
                                    args.user, mode, replay=replay)
         print(f"[Enter `^Ec?' for help]")
@@ -415,7 +496,6 @@ def main():
         pass
     finally:
         conn.close()
-        print()
 
 
 if __name__ == "__main__":
