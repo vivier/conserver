@@ -248,7 +248,31 @@ class ConserverConnection:
                 continue
 
             cmd = cmds[cmdi]
-            if cmdi == 0 and cmdarg:
+            if cmd == "call" and cmdarg:
+                self.send_cmd(f"call {cmdarg}\r\n")
+                reply = self.read_reply().strip()
+
+                if reply.startswith('@') or (reply[0].isdigit()
+                                             and not reply.startswith('[')):
+                    self.send_cmd("exit\r\n")
+                    try:
+                        self.read_reply()
+                    except ConserverError:
+                        pass
+                    self.close()
+                    self._do_cmds(server, reply, default_port, username,
+                                  cmds, cmdi, cmdarg, password, results)
+                elif reply.startswith('[') and cmdi > 0:
+                    self.close()
+                    port_spec = f"{cport}@{server}"
+                    self._do_cmds(server, port_spec, default_port, username,
+                                  cmds, cmdi - 1, cmdarg, password, results)
+                else:
+                    self.close()
+                    results.append((server, reply))
+                return
+
+            if cmdarg and cmdi == 0:
                 self.send_cmd(f"{cmd} {cmdarg}\r\n")
             else:
                 self.send_cmd(f"{cmd}\r\n")
@@ -431,6 +455,10 @@ def main():
                        help="spy (read-only) with replay")
     parser.add_argument("-d", metavar="[user][@console]",
                         help="disconnect user from console")
+    parser.add_argument("-i", action="store_true",
+                        help="display console info (machine-parseable)")
+    parser.add_argument("-I", action="store_true",
+                        help="display console info on master (machine-parseable)")
     parser.add_argument("-D", "--debug", action="store_true",
                         help="enable debug output")
     parser.add_argument("-V", "--version", action="store_true",
@@ -462,6 +490,23 @@ def main():
                 else:
                     print(f"{server}: {reply}")
             print(f"disconnected {count} {'user' if count == 1 else 'users'}")
+            sys.exit(0)
+
+        if args.i or args.I:
+            if args.console:
+                cmds = ["info", "call"]
+                cmdarg = args.console
+            elif args.I:
+                cmds = ["info", "groups"]
+                cmdarg = None
+            else:
+                cmds = ["info", "groups", "master"]
+                cmdarg = None
+            results = conn.run_command(
+                args.master, args.port, args.user, cmds, cmdarg=cmdarg)
+            for server, reply in results:
+                if reply:
+                    print(reply)
             sys.exit(0)
 
         if not args.console:
