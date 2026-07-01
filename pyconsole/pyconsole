@@ -124,7 +124,9 @@ class ConserverConnection:
         if not HAS_GSSAPI:
             return False
         try:
-            name = gssapi.Name(f"host@{server}",
+            hostname = socket.getfqdn(server)
+            self._debug(f"GSSAPI target: host@{hostname}")
+            name = gssapi.Name(f"host@{hostname}",
                                gssapi.NameType.hostbased_service)
             ctx = gssapi.SecurityContext(name=name, usage="initiate",
                                         flags=[gssapi.RequirementFlag.mutual_authentication])
