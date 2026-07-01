@@ -49,9 +49,10 @@ class ConserverError(Exception):
 
 
 class ConserverConnection:
-    def __init__(self, debug=False):
+    def __init__(self, debug=False, sslcredentials=None):
         self.sock = None
         self.debug = debug
+        self.sslcredentials = sslcredentials
         self.attn = DEFATTN
         self.esc = DEFESC
         self.sversion = 0
@@ -107,7 +108,14 @@ class ConserverConnection:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        ctx.set_ciphers("ALL:aNULL:!LOW:!EXP:!MD5:@STRENGTH:@SECLEVEL=0")
+        if self.sslcredentials:
+            try:
+                ctx.load_cert_chain(self.sslcredentials)
+            except (FileNotFoundError, ssl.SSLError) as e:
+                raise ConserverError(f"could not load SSL credentials '{self.sslcredentials}': {e}")
+            ctx.set_ciphers("ALL:!LOW:!EXP:!MD5:@STRENGTH:@SECLEVEL=0")
+        else:
+            ctx.set_ciphers("ALL:aNULL:!LOW:!EXP:!MD5:@STRENGTH:@SECLEVEL=0")
         self.sock = ctx.wrap_socket(self.sock)
         self._debug("SSL negotiated")
         return True
@@ -344,6 +352,8 @@ def main():
     parser.add_argument("-l", "--user",
                         default=rc.get("username", os.getlogin()),
                         help="username")
+    parser.add_argument("-c", metavar="cred",
+                        help="SSL certificate and key PEM file")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-a", action="store_true", default=True,
                        help="attach (default)")
@@ -381,7 +391,7 @@ def main():
     else:
         mode = 'a'
     replay = args.A or args.F or args.S
-    conn = ConserverConnection(debug=args.debug)
+    conn = ConserverConnection(debug=args.debug, sslcredentials=args.c)
 
     try:
         result = conn.call_console(args.master, args.port, args.console,
