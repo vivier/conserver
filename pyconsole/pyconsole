@@ -56,6 +56,7 @@ class ConserverConnection:
         self.attn = DEFATTN
         self.esc = DEFESC
         self.sversion = 0
+        self._recvbuf = b""
 
     def _debug(self, msg):
         if self.debug:
@@ -66,6 +67,7 @@ class ConserverConnection:
         if self.sock:
             self.sock.close()
             self.sock = None
+        self._recvbuf = b""
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         s.connect((host, port))
@@ -86,17 +88,21 @@ class ConserverConnection:
         self.send(cmd)
 
     def read_reply(self):
-        buf = b""
-        while True:
+        while b"\n" not in self._recvbuf:
             chunk = self.sock.recv(4096)
             if not chunk:
-                if buf:
+                if self._recvbuf:
                     break
                 raise ConserverError("lost connection")
-            buf += chunk
-            if b"\n" in buf:
-                break
-        reply = buf.decode(errors="replace")
+            self._recvbuf += chunk
+        idx = self._recvbuf.find(b"\n")
+        if idx >= 0:
+            line = self._recvbuf[:idx + 1]
+            self._recvbuf = self._recvbuf[idx + 1:]
+        else:
+            line = self._recvbuf
+            self._recvbuf = b""
+        reply = line.decode(errors="replace")
         self._debug(f"recv: {reply.strip()}")
         return reply
 
@@ -283,14 +289,20 @@ class ConserverConnection:
                     results.append((server, reply))
                 return
 
-            if cmdarg and cmdi == 0:
-                self.send_cmd(f"{cmd} {cmdarg}\r\n")
-            else:
+            if cmdi != 0:
                 self.send_cmd(f"{cmd}\r\n")
 
             if cmdi == 0:
-                self.send_cmd("exit\r\n")
-                reply = self._read_to_eof()
+                if cmdarg:
+                    payload = f"{cmd} {cmdarg}\r\nexit\r\n".encode()
+                else:
+                    payload = f"{cmd}\r\nexit\r\n".encode()
+                self._debug(f"send: {cmd} (+ exit)")
+                if hasattr(self.sock, 'write'):
+                    self.sock.write(payload)
+                else:
+                    self.sock.sendall(payload)
+                reply = self._read_to_close()
                 reply = reply.rstrip('\r\n')
                 if reply.endswith("goodbye"):
                     reply = reply[:-len("goodbye")].rstrip('\r\n')
@@ -307,22 +319,17 @@ class ConserverConnection:
                 self._do_cmds(master, reply, default_port, username,
                               cmds, cmdi - 1, cmdarg, password, results)
 
-    def _read_to_eof(self):
-        buf = b""
-        self.sock.settimeout(0.5)
-        try:
-            while True:
-                try:
-                    chunk = self.sock.recv(4096)
-                except socket.timeout:
-                    break
-                except (OSError, ssl.SSLError):
-                    break
-                if not chunk:
-                    break
-                buf += chunk
-        finally:
-            self.sock.settimeout(None)
+    def _read_to_close(self):
+        buf = self._recvbuf
+        self._recvbuf = b""
+        while True:
+            try:
+                chunk = self.sock.recv(4096)
+            except (OSError, ssl.SSLError):
+                break
+            if not chunk:
+                break
+            buf += chunk
         return buf.decode(errors="replace")
 
     def _parse_ports(self, ports_str, default_host, default_port):
