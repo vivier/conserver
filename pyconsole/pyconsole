@@ -298,7 +298,7 @@ class ConserverConnection:
 
     def _read_to_eof(self):
         buf = b""
-        self.sock.settimeout(2)
+        self.sock.settimeout(0.5)
         try:
             while True:
                 try:
@@ -459,6 +459,10 @@ def main():
                         help="display console info (machine-parseable)")
     parser.add_argument("-I", action="store_true",
                         help="display console info on master (machine-parseable)")
+    parser.add_argument("-w", action="store_true",
+                        help="show who is on which console")
+    parser.add_argument("-W", action="store_true",
+                        help="show who is on which console (local only)")
     parser.add_argument("-D", "--debug", action="store_true",
                         help="enable debug output")
     parser.add_argument("-V", "--version", action="store_true",
@@ -504,6 +508,18 @@ def main():
                 cmdarg = None
             results = conn.run_command(
                 args.master, args.port, args.user, cmds, cmdarg=cmdarg)
+            for server, reply in results:
+                if reply:
+                    print(reply)
+            sys.exit(0)
+
+        if args.w or args.W:
+            if args.W:
+                cmds = ["group", "groups"]
+            else:
+                cmds = ["group", "groups", "master"]
+            results = conn.run_command(
+                args.master, args.port, args.user, cmds)
             for server, reply in results:
                 if reply:
                     print(reply)
