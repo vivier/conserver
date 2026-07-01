@@ -169,18 +169,27 @@ class ConserverConnection:
         self._debug(f"logged in as {username}")
 
     def connect_and_auth(self, host, port, username, password=None):
-        self.connect(host, port)
+        for attempt in range(3):
+            self.connect(host, port)
 
-        reply = self.read_reply()
-        if reply.strip() != "ok":
-            raise ConserverError(f"server rejected: {reply.strip()}")
+            reply = self.read_reply()
+            if reply.strip() != "ok":
+                raise ConserverError(f"server rejected: {reply.strip()}")
 
-        self.negotiate_ssl()
+            self.negotiate_ssl()
 
-        if self.negotiate_gssapi(host):
-            return
+            if self.negotiate_gssapi(host):
+                return
 
-        self.login(username, password)
+            try:
+                self.login(username, password)
+                return
+            except ConserverError:
+                if attempt < 2:
+                    password = None
+                    self.close()
+                    continue
+                raise
 
     def call_console(self, master, port, console, username, mode,
                      replay=False, password=None):
