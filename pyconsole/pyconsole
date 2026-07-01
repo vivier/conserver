@@ -248,14 +248,14 @@ class ConserverConnection:
         raise ConserverError("too many redirects")
 
     def run_command(self, master, port, username, cmds, cmdarg=None,
-                    password=None):
+                    password=None, callback=None):
         results = []
         self._do_cmds(master, f"@{master}", port, username, cmds,
-                      len(cmds) - 1, cmdarg, password, results)
+                      len(cmds) - 1, cmdarg, password, results, callback)
         return results
 
     def _do_cmds(self, master, ports_str, default_port, username, cmds,
-                 cmdi, cmdarg, password, results):
+                 cmdi, cmdarg, password, results, callback=None):
         for server, cport in self._parse_ports(ports_str, master,
                                                default_port):
             try:
@@ -278,15 +278,19 @@ class ConserverConnection:
                         pass
                     self.close()
                     self._do_cmds(server, reply, default_port, username,
-                                  cmds, cmdi, cmdarg, password, results)
+                                  cmds, cmdi, cmdarg, password, results,
+                                  callback)
                 elif reply.startswith('[') and cmdi > 0:
                     self.close()
                     port_spec = f"{cport}@{server}"
                     self._do_cmds(server, port_spec, default_port, username,
-                                  cmds, cmdi - 1, cmdarg, password, results)
+                                  cmds, cmdi - 1, cmdarg, password, results,
+                                  callback)
                 else:
                     self.close()
                     results.append((server, reply))
+                    if callback:
+                        callback(server, reply)
                 return
 
             if cmdi != 0:
@@ -308,6 +312,8 @@ class ConserverConnection:
                     reply = reply[:-len("goodbye")].rstrip('\r\n')
                 self.close()
                 results.append((server, reply))
+                if callback:
+                    callback(server, reply)
             else:
                 reply = self.read_reply()
                 self.send_cmd("exit\r\n")
@@ -317,7 +323,8 @@ class ConserverConnection:
                     pass
                 self.close()
                 self._do_cmds(master, reply, default_port, username,
-                              cmds, cmdi - 1, cmdarg, password, results)
+                              cmds, cmdi - 1, cmdarg, password, results,
+                              callback)
 
     def _read_to_close(self):
         buf = self._recvbuf
@@ -500,19 +507,25 @@ def main():
     conn = ConserverConnection(debug=args.debug, sslcredentials=args.c)
 
     try:
+        def print_reply(server, reply):
+            if reply:
+                print(reply, flush=True)
+
         if args.d is not None:
-            results = conn.run_command(
-                args.master, args.port, args.user,
-                ["disconnect", "groups", "master"], cmdarg=args.d)
             count = 0
-            for server, reply in results:
+            def handle_disconnect(server, reply):
+                nonlocal count
                 if reply.startswith("ok"):
                     try:
                         count += int(reply.split()[1])
                     except (IndexError, ValueError):
                         count += 1
-                else:
-                    print(f"{server}: {reply}")
+                elif reply:
+                    print(f"{server}: {reply}", flush=True)
+            conn.run_command(
+                args.master, args.port, args.user,
+                ["disconnect", "groups", "master"], cmdarg=args.d,
+                callback=handle_disconnect)
             print(f"disconnected {count} {'user' if count == 1 else 'users'}")
             sys.exit(0)
 
@@ -526,20 +539,15 @@ def main():
             else:
                 cmds = ["info", "groups", "master"]
                 cmdarg = None
-            results = conn.run_command(
-                args.master, args.port, args.user, cmds, cmdarg=cmdarg)
-            for server, reply in results:
-                if reply:
-                    print(reply)
+            conn.run_command(
+                args.master, args.port, args.user, cmds, cmdarg=cmdarg,
+                callback=print_reply)
             sys.exit(0)
 
         if args.u:
-            results = conn.run_command(
+            conn.run_command(
                 args.master, args.port, args.user,
-                ["hosts", "groups", "master"])
-            for server, reply in results:
-                if reply:
-                    print(reply)
+                ["hosts", "groups", "master"], callback=print_reply)
             sys.exit(0)
 
         if args.w or args.W:
@@ -547,11 +555,9 @@ def main():
                 cmds = ["group", "groups"]
             else:
                 cmds = ["group", "groups", "master"]
-            results = conn.run_command(
-                args.master, args.port, args.user, cmds)
-            for server, reply in results:
-                if reply:
-                    print(reply)
+            conn.run_command(
+                args.master, args.port, args.user, cmds,
+                callback=print_reply)
             sys.exit(0)
 
         if not args.console:
