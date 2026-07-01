@@ -175,7 +175,7 @@ class ConserverConnection:
         self.login(username, password)
 
     def call_console(self, master, port, console, username, mode,
-                     password=None):
+                     replay=False, password=None):
         depth = 0
         host = master
         ports_str = f"@{master}"
@@ -213,6 +213,10 @@ class ConserverConnection:
                                               "[line to console is down]"):
                 self._debug(f"switching to mode '{mode}'")
                 self.send(bytes([self.attn, self.esc, ord(mode)]))
+
+            if replay:
+                self._debug("requesting replay")
+                self.send(bytes([self.attn, self.esc, ord('r')]))
 
             return reply.strip()
 
@@ -340,10 +344,19 @@ def main():
     parser.add_argument("-l", "--user",
                         default=rc.get("username", os.getlogin()),
                         help="username")
-    parser.add_argument("-f", "--force", action="store_true",
-                        help="force read/write connection")
-    parser.add_argument("-s", "--spy", action="store_true",
-                        help="spy (read-only) connection")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("-a", action="store_true", default=True,
+                       help="attach (default)")
+    group.add_argument("-A", action="store_true",
+                       help="attach with replay")
+    group.add_argument("-f", action="store_true",
+                       help="force read/write connection")
+    group.add_argument("-F", action="store_true",
+                       help="force read/write with replay")
+    group.add_argument("-s", action="store_true",
+                       help="spy (read-only) connection")
+    group.add_argument("-S", action="store_true",
+                       help="spy (read-only) with replay")
     parser.add_argument("-D", "--debug", action="store_true",
                         help="enable debug output")
     parser.add_argument("-V", "--version", action="store_true",
@@ -361,23 +374,24 @@ def main():
     if not args.console:
         parser.error("missing console name")
 
-    if args.force:
+    if args.f or args.F:
         mode = 'f'
-    elif args.spy:
+    elif args.s or args.S:
         mode = 's'
     else:
         mode = 'a'
+    replay = args.A or args.F or args.S
     conn = ConserverConnection(debug=args.debug)
 
     try:
         result = conn.call_console(args.master, args.port, args.console,
-                                   args.user, mode)
+                                   args.user, mode, replay=replay)
         print(f"[Enter `^Ec?' for help]")
         if result:
             state = result
             if state == "[attached]":
                 pass
-            elif state == "[spy]" and not args.force:
+            elif state == "[spy]" and mode != 'f':
                 print(f"[read-only]")
             elif "down" in state:
                 print(f"{args.console} is down", file=sys.stderr)
