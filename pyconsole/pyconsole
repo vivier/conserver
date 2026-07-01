@@ -322,7 +322,7 @@ class ConserverConnection:
                 except ConserverError:
                     pass
                 self.close()
-                self._do_cmds(master, reply, default_port, username,
+                self._do_cmds(server, reply, default_port, username,
                               cmds, cmdi - 1, cmdarg, password, results,
                               callback)
 
