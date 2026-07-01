@@ -44,6 +44,40 @@ def read_consolerc():
     return config
 
 
+def parse_escape(text):
+    def parse_char(s, pos):
+        cvt = 0
+        if pos + 1 < len(s) and s[pos] == 'M' and s[pos + 1] == '-':
+            cvt = 0x80
+            pos += 2
+        if pos >= len(s):
+            return None, pos
+        if s[pos] == '^':
+            pos += 1
+            if pos >= len(s):
+                return None, pos
+            c = s[pos].upper()
+            pos += 1
+            if '@' <= c <= '_':
+                return cvt | (ord(c) - ord('@')), pos
+            elif c == '?':
+                return cvt | 0x7f, pos
+            return None, pos
+        c = ord(s[pos])
+        pos += 1
+        return cvt | c, pos
+
+    c1, pos = parse_char(text, 0)
+    if c1 is None:
+        raise ValueError(f"poorly formed escape sequence '{text}'")
+    c2, pos = parse_char(text, pos)
+    if c2 is None:
+        raise ValueError(f"poorly formed escape sequence '{text}'")
+    if pos != len(text):
+        raise ValueError(f"too many characters in escape sequence '{text}'")
+    return c1, c2
+
+
 class ConserverError(Exception):
     pass
 
@@ -465,6 +499,8 @@ def main():
                         help="username")
     parser.add_argument("-c", metavar="cred",
                         help="SSL certificate and key PEM file")
+    parser.add_argument("-e", metavar="esc",
+                        help="set escape sequence (e.g. ^Ec)")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-a", action="store_true", default=True,
                        help="attach (default)")
@@ -497,14 +533,37 @@ def main():
     args = parser.parse_args()
 
     if args.version:
+        if args.e:
+            try:
+                a, e = parse_escape(args.e)
+            except ValueError:
+                a, e = DEFATTN, DEFESC
+        else:
+            a, e = DEFATTN, DEFESC
+        esc_str = ""
+        if a < 0x20:
+            esc_str += f"^{chr(a + 0x40)}"
+        else:
+            esc_str += chr(a)
+        if e < 0x20:
+            esc_str += f"^{chr(e + 0x40)}"
+        else:
+            esc_str += chr(e)
         print(f"pyconsole: conserver.com client (python)")
         print(f"pyconsole: default initial master server `{args.master}'")
         print(f"pyconsole: default port `{args.port}'")
-        print(f"pyconsole: default escape sequence `^Ec'")
+        print(f"pyconsole: default escape sequence `{esc_str}'")
         print(f"pyconsole: options: ssl{', gssapi' if HAS_GSSAPI else ''}")
         sys.exit(0)
 
     conn = ConserverConnection(debug=args.debug, sslcredentials=args.c)
+
+    if args.e:
+        try:
+            conn.attn, conn.esc = parse_escape(args.e)
+        except ValueError as e:
+            print(f"pyconsole: {e}", file=sys.stderr)
+            sys.exit(1)
 
     try:
         def print_reply(server, reply):
