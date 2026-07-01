@@ -604,19 +604,30 @@ def main():
             sys.exit(0)
 
         if args.u:
+            if args.console:
+                cmds = ["hosts", "call"]
+                cmdarg = args.console
+            else:
+                cmds = ["hosts", "groups", "master"]
+                cmdarg = None
             conn.run_command(
-                args.master, args.port, args.user,
-                ["hosts", "groups", "master"], callback=print_reply)
+                args.master, args.port, args.user, cmds,
+                cmdarg=cmdarg, callback=print_reply)
             sys.exit(0)
 
         if args.w or args.W:
-            if args.W:
+            if args.console:
+                cmds = ["group", "call"]
+                cmdarg = args.console
+            elif args.W:
                 cmds = ["group", "groups"]
+                cmdarg = None
             else:
                 cmds = ["group", "groups", "master"]
+                cmdarg = None
             conn.run_command(
                 args.master, args.port, args.user, cmds,
-                callback=print_reply)
+                cmdarg=cmdarg, callback=print_reply)
             sys.exit(0)
 
         if not args.console:
