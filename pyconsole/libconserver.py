@@ -413,6 +413,21 @@ class ConserverConnection:
         attn = self.attn
         esc = self.esc
 
+        if attn == -1 or esc == -1:
+            attn = DEFATTN
+            esc = DEFESC
+        else:
+            self.send(bytes([DEFATTN, DEFESC, ord('e'),
+                             attn, esc]))
+            reply = self.read_reply()
+            if not reply.startswith("[redef:"):
+                raise ConserverError(
+                    "protocol botch on redef of escape sequence")
+            self._debug(f"escape redefined: {reply.strip()}")
+
+        self.attn = attn
+        self.esc = esc
+
         self.send(bytes([attn, esc, ord('=')]))
         reply = self.read_reply()
         self._debug(f"state: {reply.strip()}")

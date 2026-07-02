@@ -260,7 +260,17 @@ def main():
             password_callback=prompt_password)
         if motd:
             print(motd)
-        print(f"[Enter `^Ec?' for help]")
+        a, e = conn.attn, conn.esc
+        esc_str = ""
+        if a < 0x20:
+            esc_str += f"^{chr(a + 0x40)}"
+        else:
+            esc_str += chr(a)
+        if e < 0x20:
+            esc_str += f"^{chr(e + 0x40)}"
+        else:
+            esc_str += chr(e)
+        print(f"[Enter `{esc_str}?' for help]")
         if result == "[spy]" and mode != 'f':
             print(f"[read-only]")
         elif "down" in result:
